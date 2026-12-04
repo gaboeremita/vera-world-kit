@@ -1,12 +1,16 @@
-// Shrinks a GLB/VRM: every embedded PNG/JPEG texture becomes a mipmapped KTX2 (basisu) of at most MAX px a side.
-// usage: node compress.mjs in.vrm out.vrm [max=1024]
+// Shrinks a GLB/VRM: every embedded PNG/JPEG texture becomes a mipmapped KTX2 (basisu) at its own size, or at most max px a side when max is given.
+// Colour textures are ETC1S, the smallest; those of the materials named in --uastc are UASTC, larger but true to fine detail such as a face's eyes and lips.
+// usage: node compress.mjs in.vrm out.vrm [max] [--uastc Material,Material]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const [input, output, maxArg] = process.argv.slice(2);
-const MAX = Number(maxArg ?? 1024);
+const argv = process.argv.slice(2);
+const uastcAt = argv.indexOf('--uastc');
+const uastcMaterials = uastcAt === -1 ? [] : argv.splice(uastcAt, 2)[1].split(',');
+const [input, output, maxArg] = argv;
+const MAX = maxArg === undefined ? Infinity : Number(maxArg);
 const buffer = fs.readFileSync(input);
 const jsonLength = buffer.readUInt32LE(12);
 const json = JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8'));
@@ -27,6 +31,11 @@ for (const material of json.materials ?? []) {
 	if (material.normalTexture) normalImages.add(json.textures[material.normalTexture.index].source);
 }
 for (const index of linearTextures) linearImages.add(json.textures[index].source);
+const uastcImages = new Set();
+for (const material of json.materials ?? []) {
+	const colour = material.pbrMetallicRoughness?.baseColorTexture;
+	if (colour && uastcMaterials.includes(material.name)) uastcImages.add(json.textures[colour.index].source);
+}
 
 function dimensions(data, mime) {
 	if (mime === 'image/png') return [data.readUInt32BE(16), data.readUInt32BE(20)];
@@ -58,6 +67,7 @@ json.images?.forEach((image, index) => {
 	const args = ['-ktx2', '-mipmap', '-output_file', target, '-resample', String(fit(width)), String(fit(height))];
 	if (normalImages.has(index)) args.push('-uastc', '-linear', '-normal_map');
 	else if (linearImages.has(index)) args.push('-linear');
+	else if (uastcImages.has(index)) args.push('-uastc', '-uastc_rdo_l', '1', '-ktx2_zstandard_level', '18');
 	execFileSync('basisu', [...args, source], { stdio: 'pipe' });
 	views[image.bufferView] = fs.readFileSync(target);
 	image.mimeType = 'image/ktx2';

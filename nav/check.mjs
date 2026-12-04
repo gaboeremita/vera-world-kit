@@ -127,7 +127,8 @@ for (const zone of layout.zones) {
 	}
 }
 console.log(`long routes: ${layout.zones.length * 3 - longFails} ok, ${longFails} failed, longest ${longest.toFixed(0)} m`);
-const BLOCKERS = ['speakeasy-door', 'vault-door', 'tunnel-grate', 'dead-letter-door', 'clock-tower-door', 'loft-hatch'];
+const BLOCKERS = process.env.BLOCKERS ? process.env.BLOCKERS.split(',').map((id) => id.trim()).filter(Boolean)
+	: ['speakeasy-door', 'vault-door', 'tunnel-grate', 'dead-letter-door', 'clock-tower-door', 'loft-hatch'];
 {
 	const sealed = new WorldCollision(gltf.scene, { blockingObjectIds: BLOCKERS });
 	const crosses = (world, from, dx, dz) => {

@@ -29,6 +29,11 @@ for index, path in enumerate(files):
     except Exception as error:
         print("IMPORT FAILED", path, error)
     new = [o for o in bpy.data.objects if o not in before]
+    # A file's own animations are ignored: each skeleton is shown in its rest pose.
+    for armature in [o for o in new if o.type == "ARMATURE"]:
+        armature.animation_data_clear()
+        for pose_bone in armature.pose.bones:
+            pose_bone.matrix_basis.identity()
     meshes = [o for o in new if o.type == "MESH"]
     bpy.context.view_layer.update()
     if meshes:

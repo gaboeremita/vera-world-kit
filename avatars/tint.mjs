@@ -1,6 +1,8 @@
 // Recolours a VRM by multiplying chosen materials' base and shade colours; also renames it.
 // usage: node tint.mjs list a.vrm ...            -> material names per file
 //        node tint.mjs in.vrm out.vrm '<json>'   -> {"name": "...", "tints": [["regex", [r, g, b]], ...]}
+// A tint's optional third item: "set" replaces the colours instead of multiplying them; "flat" replaces them
+// and drops the material's colour and shade textures, for a plain colour on a compressed texture.
 import fs from 'node:fs';
 
 function read(file) {
@@ -36,18 +38,27 @@ const mix = (factor, colour) => (replacing ? [colour[0], colour[1], colour[2], f
 const hits = [];
 for (const [pattern, colour, how] of tints) {
 	const regex = new RegExp(pattern, 'i');
-	replacing = how === 'set';
+	const flat = how === 'flat';
+	replacing = how === 'set' || flat;
+	const shade = flat ? colour.map((value) => value * 0.68) : colour;
 	json.materials.forEach((material, index) => {
 		if (!regex.test(material.name ?? '')) return;
 		hits.push(material.name);
 		const pbr = (material.pbrMetallicRoughness ??= {});
 		pbr.baseColorFactor = mix(pbr.baseColorFactor ?? [1, 1, 1, 1], colour);
 		const mtoon = material.extensions?.VRMC_materials_mtoon;
-		if (mtoon) mtoon.shadeColorFactor = mix(mtoon.shadeColorFactor ?? [1, 1, 1], colour).slice(0, 3);
+		if (mtoon) mtoon.shadeColorFactor = mix(mtoon.shadeColorFactor ?? [1, 1, 1], shade).slice(0, 3);
 		const legacy = json.extensions?.VRM?.materialProperties?.find((p) => p.name === material.name) ?? json.extensions?.VRM?.materialProperties?.[index];
 		if (legacy?.vectorProperties) {
-			for (const key of ['_Color', '_ShadeColor']) {
-				if (legacy.vectorProperties[key]) legacy.vectorProperties[key] = mix(legacy.vectorProperties[key], colour);
+			if (legacy.vectorProperties._Color) legacy.vectorProperties._Color = mix(legacy.vectorProperties._Color, colour);
+			if (legacy.vectorProperties._ShadeColor) legacy.vectorProperties._ShadeColor = mix(legacy.vectorProperties._ShadeColor, shade);
+		}
+		if (flat) {
+			delete pbr.baseColorTexture;
+			if (mtoon) delete mtoon.shadeMultiplyTexture;
+			if (legacy?.textureProperties) {
+				delete legacy.textureProperties._MainTex;
+				delete legacy.textureProperties._ShadeTexture;
 			}
 		}
 	});

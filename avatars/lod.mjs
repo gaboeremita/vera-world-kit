@@ -1,8 +1,10 @@
 // Makes the low-detail version of a VRM: meshes simplified to a triangle budget, morph targets and the
 // expression binds that use them removed, textures shrunk and stored as KTX2. The skeleton, skinning,
 // humanoid mapping, materials and metadata are kept, so the same poses and animations play on it.
-// usage: node lod.mjs in.vrm out.vrm [--triangles 12000] [--error 0.005] [--max 256]
+// usage: node lod.mjs in.vrm out.vrm [--triangles 12000] [--error 0.005] [--max 256] [--keep 600] [--png]
 // --error caps how far any mesh may drift from its shape, as a fraction of its size; it wins over --triangles.
+// --keep is the fewest triangles any mesh part is cut to, so thin garments keep their shape over the body under them.
+// --png keeps the shrunk textures as PNG, for tools that cannot read KTX2 (pose.mjs, Blender's glTF import).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,18 +18,24 @@ const option = (name, fallback) => {
 	const index = args.indexOf(`--${name}`);
 	return index === -1 ? fallback : Number(args[index + 1]);
 };
-const [input, output] = args.filter((arg, index) => !arg.startsWith('--') && !args[index - 1]?.startsWith('--'));
+const VALUE_OPTIONS = ['--triangles', '--max', '--error', '--keep'];
+const [input, output] = args.filter((arg, index) => !arg.startsWith('--') && !VALUE_OPTIONS.includes(args[index - 1]));
 const TRIANGLES = option('triangles', 12000);
 const MAX = option('max', 256);
 const ERROR = option('error', 0.005);
-// Meshes this small are left whole: thin garments that lose their shape let the body under them show through.
-const KEEP_TRIANGLES = 600;
+const KEEP_TRIANGLES = option('keep', 600);
 
 const COMPONENT_BYTES = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
 const COMPONENT_ARRAYS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const TYPE_SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
 
-const buffer = fs.readFileSync(input);
+const PNG_OUTPUT = args.includes('--png');
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'lod-'));
+// With --png, PNG and JPEG textures are first compressed at the target size, so every texture comes back through
+// the KTX2 unpack below at that size.
+const compressed = path.join(work, 'compressed.vrm');
+if (PNG_OUTPUT) execFileSync('node', [path.join(here, 'compress.mjs'), input, compressed, String(MAX)], { stdio: 'pipe' });
+const buffer = fs.readFileSync(PNG_OUTPUT ? compressed : input);
 const jsonLength = buffer.readUInt32LE(12);
 const json = JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8'));
 const bin = buffer.subarray(20 + jsonLength + 8, 20 + jsonLength + 8 + buffer.readUInt32LE(20 + jsonLength));
@@ -212,7 +220,6 @@ for (const image of json.images ?? []) {
 
 // ---------- textures: KTX2 back to PNG at the mip level nearest the target size ----------
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'lod-'));
 json.images?.forEach((image, index) => {
 	if (image.mimeType !== 'image/ktx2' || image.bufferView === undefined) return;
 	const source = path.join(work, `${index}.ktx2`);
@@ -238,6 +245,10 @@ for (const texture of json.textures ?? []) {
 	texture.source = basisu.source;
 	delete texture.extensions.KHR_texture_basisu;
 	if (Object.keys(texture.extensions).length === 0) delete texture.extensions;
+}
+for (const list of ['extensionsUsed', 'extensionsRequired']) {
+	if (json[list]) json[list] = json[list].filter((name) => name !== 'KHR_texture_basisu');
+	if (json[list]?.length === 0) delete json[list];
 }
 
 // ---------- write, then compress the textures to KTX2 at the target size ----------
@@ -272,7 +283,7 @@ const binHeader = Buffer.alloc(8);
 binHeader.writeUInt32LE(binChunk.length, 0);
 binHeader.writeUInt32LE(0x004e4942, 4);
 const intermediate = path.join(work, 'simplified.vrm');
-fs.writeFileSync(intermediate, Buffer.concat([header, jsonHeader, jsonChunk, binHeader, binChunk]));
-execFileSync('node', [path.join(here, 'compress.mjs'), intermediate, output, String(MAX)], { stdio: 'pipe' });
+fs.writeFileSync(PNG_OUTPUT ? output : intermediate, Buffer.concat([header, jsonHeader, jsonChunk, binHeader, binChunk]));
+if (!PNG_OUTPUT) execFileSync('node', [path.join(here, 'compress.mjs'), intermediate, output, String(MAX)], { stdio: 'pipe' });
 fs.rmSync(work, { recursive: true });
 console.log(path.basename(output), `${Math.round(before)} -> ${Math.round(after)} triangles,`, `${(buffer.length / 1048576).toFixed(1)}MB -> ${(fs.statSync(output).size / 1048576).toFixed(1)}MB`);

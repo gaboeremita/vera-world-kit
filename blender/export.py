@@ -10,7 +10,8 @@ Meshes are merged per material inside each group, in name order. Works on copies
 
 run() reads the `region` config module: OUT, TEXTURES, EXPORT_COLLECTIONS, INTERIOR_COLLECTION, BACKDROP_NAMES,
 LANDMARKS, enterable() -> {building: (x0, y0, x1, y1, roof)}, and optionally CELL, STREET_DRAW_DISTANCE,
-INTERIOR_DRAW_DISTANCE, LOW_DETAIL_MIN_SIZE."""
+INTERIOR_DRAW_DISTANCE, LOW_DETAIL_MIN_SIZE.
+Materials marked `own_material` are exported as they are, so the app's lights shade them."""
 import bpy
 import math
 import os
@@ -261,7 +262,7 @@ def sign_atlas(images):
 
 def shared_surfaces(objects):
     """For each source material: the shared material its copies use, and how to rewrite a copy for it."""
-    materials = sorted({obj.material_slots[0].material for obj in objects}, key=lambda m: m.name)
+    materials = sorted({obj.material_slots[0].material for obj in objects if not obj.material_slots[0].material.get("own_material")}, key=lambda m: m.name)
     signs = [m for m in materials if material_image(m) is not None and m.get("printed")]
     atlas, placed, atlas_size = sign_atlas({material_image(m) for m in signs}) if signs else (None, {}, None)
     surfaces = {}
@@ -311,9 +312,12 @@ def bake_surface(copy, surface):
 def merged_copies(objects, label, surfaces=None):
     """Copies of the objects joined per material, named after the material and the group.
     With surfaces, each copy first takes its shared material, so copies of many tints merge into one mesh."""
+    def surface(obj):
+        return surfaces.get(obj.material_slots[0].material.name) if surfaces else None
+
     by_material = {}
     for obj in objects:
-        name = surfaces[obj.material_slots[0].material.name]["material"].name if surfaces else obj.material_slots[0].material.name
+        name = surface(obj)["material"].name if surface(obj) else obj.material_slots[0].material.name
         by_material.setdefault(name, []).append(obj)
     merged = []
     for material_name, members in by_material.items():
@@ -322,8 +326,8 @@ def merged_copies(objects, label, surfaces=None):
             copy = obj.copy()
             copy.data = obj.data.copy()
             export.objects.link(copy)
-            if surfaces:
-                bake_surface(copy, surfaces[obj.material_slots[0].material.name])
+            if surface(obj):
+                bake_surface(copy, surface(obj))
             copies.append(copy)
         bpy.ops.object.select_all(action="DESELECT")
         for copy in copies:

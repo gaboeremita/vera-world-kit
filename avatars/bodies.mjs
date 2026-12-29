@@ -1,6 +1,7 @@
 // Builds resident bodies from a recipe: MakeHuman exports become VRMs (convert.py), fused meshes are rigged (rig.py) into
-// rigged-<key>.glb and then converted with their "springs", source VRMs are copied,
-// scaled to "height" (scale.mjs, whole mesh including hair) when given, then each is tinted (tint.mjs) into body-<key>.vrm and compressed (compress.mjs) into the recipe's ktx folder.
+// rigged-<key>.glb (keeping a source's Mixamo-named skeleton when the rig asks to) and then converted with their "springs", source VRMs are copied,
+// scaled to "height" (scale.mjs, whole mesh including hair) when given, then each is tinted (tint.mjs) into body-<key>.vrm, has its expressions stored sparsely (sparse.mjs) and is compressed (compress.mjs) into the recipe's ktx folder,
+// with the colour textures of the body's "uastc" materials encoded as UASTC.
 // usage: node bodies.mjs <recipe.json> [key ...]
 // Recipe paths are relative to the recipe. A "makehuman" body needs mpfb-<key>.glb next to the recipe first:
 // run mpfb_build.py in Blender with RECIPE and OUT set. A "rig" body is rig.py's job with its "source" relative to the recipe.
@@ -17,6 +18,8 @@ const [recipePath, ...only] = process.argv.slice(2);
 const folder = path.dirname(path.resolve(recipePath));
 const recipe = JSON.parse(fs.readFileSync(recipePath, 'utf8'));
 const mpfbBones = JSON.parse(fs.readFileSync(path.join(here, 'mpfb_bones.json'), 'utf8'));
+const mixamoBones = JSON.parse(fs.readFileSync(path.join(here, 'mixamo_bones.json'), 'utf8'));
+const meshyBones = JSON.parse(fs.readFileSync(path.join(here, 'meshy_bones.json'), 'utf8'));
 const bones = recipe.bones === 'mpfb' ? mpfbBones : recipe.bones;
 
 function blenderResult(script, job, key) {
@@ -38,16 +41,20 @@ for (const body of recipe.bodies) {
 	} else if (body.rig) {
 		const rigged = path.join(folder, `rigged-${body.key}.glb`);
 		const rig = blenderResult('rig.py', { ...body.rig, source: path.join(folder, body.rig.source), target: rigged, height: body.height }, body.key);
-		const rigBones = Object.fromEntries(Object.entries(mpfbBones).filter(([, bone]) => rig.bones.includes(bone)));
-		const converted = blenderResult('convert.py', { source: rigged, target, name: body.name ?? body.key, height: body.height, author: recipe.author ?? '', bones: rigBones, springs: body.springs }, body.key);
+		// A rig keeps either rig.py's own bones or the source's Mixamo- or Meshy-named ones, so only one map's bones are present.
+		const rigBones = Object.fromEntries([...Object.entries(mpfbBones), ...Object.entries(mixamoBones), ...Object.entries(meshyBones)].filter(([, bone]) => rig.bones.includes(bone)));
+		const converted = blenderResult('convert.py', { source: rigged, target, name: body.name ?? body.key, height: body.height, author: recipe.author ?? '', bones: rigBones, springs: body.springs, mtoon: body.mtoon, eye_height: body.eye_height, detach: body.rig.detach }, body.key);
 		if (converted.missing.length > 0) throw new Error(`${body.key}: missing humanoid bones ${converted.missing.join(', ')}`);
 		console.log(body.key, `${rig.triangles} triangles,`, converted.springs.map((spring) => `${spring.spring} ${spring.joints}`).join(', '));
+		if (rig.unweighted_bones.length > 0) console.log(body.key, `bones without skin weights: ${rig.unweighted_bones.join(', ')}`);
 	} else if (body.height) {
 		execFileSync('node', [path.join(here, 'scale.mjs'), path.join(folder, body.source), target, String(body.height)], { stdio: 'inherit' });
 	} else {
 		fs.copyFileSync(path.join(folder, body.source), target);
 	}
 	if (body.tint) execFileSync('node', [path.join(here, 'tint.mjs'), target, target, JSON.stringify(body.tint)], { stdio: 'inherit' });
-	execFileSync('node', [path.join(here, 'compress.mjs'), target, path.join(ktx, `body-${body.key}.vrm`)], { stdio: 'inherit' });
+	execFileSync('node', [path.join(here, 'sparse.mjs'), target, target], { stdio: 'inherit' });
+	const uastc = body.uastc ? ['--uastc', body.uastc.join(',')] : [];
+	execFileSync('node', [path.join(here, 'compress.mjs'), target, path.join(ktx, `body-${body.key}.vrm`), ...uastc], { stdio: 'inherit' });
 	console.log('built', body.key);
 }

@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Parses a region GLB with the app's layout parser into <dir>/layout.json, then runs the nav check, writing floor maps to <dir>/views.
-# usage: VERA_APP=/path/to/app region-check.sh <file.glb> [dir]
+# usage: VERA_APP=/path/to/app [BLOCKERS=id,id] region-check.sh <file.glb> [dir]
+# BLOCKERS lists the blocking objects whose seals are checked; without it the Undercroft's are.
 set -e
 GLB=${1:A}
 DIR=${2:-${GLB:h}}

@@ -348,3 +348,166 @@ def railing(name, start, end, base_z0, base_z1, mat, collar_mat=None, coll=None,
         obox(f"{name} baluster {i + 1}", (p.x, p.y, (base + top) / 2), (0.016, 0.016, top - base), mat, (0, 0, 0), coll)
         if collar_mat is not None and 0 < i < count - 1:
             obox(f"{name} collar {i + 1}", (p.x, p.y, base + (top - base) * 0.45), (0.04, 0.04, 0.05), collar_mat, (0, 0, 45), coll)
+
+
+def unlit_image_material(name, image, alpha=1.0):
+    """Material that shows the image as it is, unlit: the glTF exporter writes it as KHR_materials_unlit."""
+    mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    mat.use_nodes = True
+    mat.node_tree.nodes.clear()
+    tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    unlit_output(mat, tex.outputs["Color"], alpha)
+    return mat
+
+
+def panorama_sphere(name, centre, radius, image, coll, segments_u=96, segments_v=48):
+    """Inside-out sphere with equirectangular UVs showing the image unlit; the middle of the image faces north (+y)."""
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.new("UVMap")
+    grid = []
+    for j in range(segments_v + 1):
+        phi = -math.pi / 2 + math.pi * j / segments_v
+        row = []
+        for i in range(segments_u + 1):
+            theta = -math.pi + 2 * math.pi * i / segments_u
+            direction = (math.cos(phi) * math.sin(theta), math.cos(phi) * math.cos(theta), math.sin(phi))
+            row.append((bm.verts.new(tuple(c + radius * d for c, d in zip(centre, direction))), (i / segments_u, j / segments_v)))
+        grid.append(row)
+    for j in range(segments_v):
+        for i in range(segments_u):
+            corners = [grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]]
+            face = bm.faces.new([v for v, _ in corners])
+            for loop, (_, coord) in zip(face.loops, corners):
+                loop[uv].uv = coord
+    bm.normal_update()
+    bm.faces.ensure_lookup_table()
+    sample = bm.faces[len(bm.faces) // 2]
+    if sample.normal.dot(sample.calc_center_median() - Vector(centre)) > 0:
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    bm.to_mesh(mesh)
+    bm.free()
+    obj = bpy.data.objects.new(name, mesh)
+    mesh.materials.append(unlit_image_material(f"{name} image", image))
+    return _link(obj, coll)
+
+
+def posed_figure(name, path, x, y, z, facing, coll=None, tint=(1.0, 1.0, 1.0), material=None, texture=256):
+    """A posed body from a static GLB (avatars/pose.mjs output, facing +Z at the origin) as one mesh standing at (x, y, z),
+    turned to face `facing` degrees (0 = +x, 90 = +y). With `material` every face takes it; otherwise every texture is packed
+    into one `texture`-px image in a material marked `own_texture`, multiplied by `tint`, so the look keeps the image and UVs.
+    Faces whose texture is mostly transparent at their centre, such as the empty parts of hair cards, are dropped."""
+    import numpy as np
+
+    before = set(bpy.data.objects)
+    collections_before = set(bpy.data.collections)
+    bpy.ops.import_scene.gltf(filepath=path)
+    imported = [obj for obj in bpy.data.objects if obj not in before]
+    meshes = [obj for obj in imported if obj.type == "MESH"]
+    for obj in imported:
+        obj.select_set(obj in meshes)
+    bpy.context.view_layer.objects.active = meshes[0]
+    if len(meshes) > 1:
+        bpy.ops.object.join()
+    figure = meshes[0]
+    for obj in [obj for obj in bpy.data.objects if obj not in before and obj is not figure]:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for c in [c for c in bpy.data.collections if c not in collections_before and not c.all_objects]:
+        bpy.data.collections.remove(c)
+    figure.parent = None
+    figure.name = name
+    figure.data.name = name
+    for c in list(figure.users_collection):
+        c.objects.unlink(figure)
+    _link(figure, coll)
+    figure.matrix_world = figure.matrix_world.copy()
+    bpy.context.view_layer.update()
+    mesh = figure.data
+    mesh.transform(figure.matrix_world)
+    figure.matrix_world = figure.matrix_world.Identity(4)
+    old_materials = [slot.material for slot in figure.material_slots]
+
+    if material is not None:
+        mesh.materials.clear()
+        mesh.materials.append(material)
+        for poly in mesh.polygons:
+            poly.material_index = 0
+    else:
+        def source(mat):
+            tex = next((n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE" and n.image is not None), None) if mat and mat.use_nodes else None
+            if tex is not None:
+                return tex.image, None
+            colour = tuple(mat.diffuse_color) if mat else (0.8, 0.8, 0.8, 1.0)
+            return None, colour
+
+        cols = max(1, math.ceil(math.sqrt(len(old_materials))))
+        cell = texture // cols
+        atlas = np.ones((cols * cell, cols * cell, 4), dtype=np.float32)
+        alphas = []
+        for index, mat in enumerate(old_materials):
+            image, colour = source(mat)
+            row, col = divmod(index, cols)
+            if image is None:
+                pixels = np.tile(np.array(colour, dtype=np.float32), (cell, cell, 1))
+            else:
+                copy = image.copy()
+                copy.scale(cell, cell)
+                pixels = np.array(copy.pixels[:], dtype=np.float32).reshape(cell, cell, 4)
+                bpy.data.images.remove(copy)
+            alphas.append(pixels[:, :, 3].copy())
+            pixels[:, :, :3] *= np.array(tint, dtype=np.float32)
+            pixels[:, :, 3] = 1.0
+            atlas[row * cell:(row + 1) * cell, col * cell:(col + 1) * cell] = pixels
+
+        uv = mesh.uv_layers.active
+        drop = []
+        for poly in mesh.polygons:
+            row, col = divmod(poly.material_index, cols)
+            centre = [0.0, 0.0]
+            for li in poly.loop_indices:
+                u, v = (min(1.0, max(0.0, c)) for c in uv.data[li].uv)
+                centre[0] += u / poly.loop_total
+                centre[1] += v / poly.loop_total
+                uv.data[li].uv = ((col + u) / cols, (row + v) / cols)
+            alpha = alphas[poly.material_index]
+            if alpha[min(cell - 1, int(centre[1] * cell)), min(cell - 1, int(centre[0] * cell))] < 0.5:
+                drop.append(poly.index)
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[i] for i in drop], context="FACES")
+        bm.to_mesh(mesh)
+        bm.free()
+
+        image = bpy.data.images.get(f"{name} figure") or bpy.data.images.new(f"{name} figure", cols * cell, cols * cell, alpha=False)
+        image.scale(cols * cell, cols * cell)
+        image.pixels.foreach_set(atlas.ravel())
+        image.pack()
+        mat = bpy.data.materials.get(f"{name} figure") or bpy.data.materials.new(f"{name} figure")
+        mat.use_nodes = True
+        nodes = mat.node_tree.nodes
+        nodes.clear()
+        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+        out = nodes.new("ShaderNodeOutputMaterial")
+        tex = nodes.new("ShaderNodeTexImage")
+        tex.image = image
+        mat.node_tree.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+        mat.node_tree.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+        mat["own_texture"] = True
+        mat.diffuse_color = (1.0, 1.0, 1.0, 1.0)
+        mesh.materials.clear()
+        mesh.materials.append(mat)
+        for poly in mesh.polygons:
+            poly.material_index = 0
+
+    for old in old_materials:
+        if old is not None and old.users == 0:
+            for node in old.node_tree.nodes if old.use_nodes else ():
+                if node.type == "TEX_IMAGE" and node.image is not None and node.image.users <= 1:
+                    bpy.data.images.remove(node.image)
+            bpy.data.materials.remove(old)
+    figure.rotation_mode = "XYZ"
+    figure.rotation_euler = (0.0, 0.0, math.radians(facing + 90.0))
+    figure.location = (x, y, z)
+    return figure

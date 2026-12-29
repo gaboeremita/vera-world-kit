@@ -3,7 +3,10 @@ real shadows, quantized into visible bands, and every material unlit so the pain
 
 run() reads the `region` config module: TEXTURES, LIT_COLLECTIONS, TEXTURE_RULES, EMISSIVE, BRICK_COLOURS,
 STOREY, SKY_BOX, BACKDROP_CARDS (name prefixes of flat cards that neither subdivide nor cast shadows), inside_rects() ((x0, y0, x1, y1, top) rooms, the first match winning, each with an optional
-sixth item: its light colour), and optionally SUN, SUN_COLOR, SKY_COLOR, INSIDE_COLOR, SKY_BANDS."""
+sixth item: its light colour), and optionally SUN, SUN_COLOR, SKY_COLOR, INSIDE_COLOR, SKY_BANDS.
+A material marked `own_material` keeps its shading and textures: objects using only such materials are left as built,
+apart from box UVs when they have no UV map, and the app's lights light them. A material marked `own_texture` keeps its
+image and UVs but is painted with light and tinted like the rest, as `lib.posed_figure` bodies are."""
 import importlib
 import math
 import os
@@ -198,7 +201,7 @@ def save_texture(kind):
 
 
 def texture_kind(mat):
-    if mat.get("printed"):
+    if mat.get("printed") or mat.get("own_texture"):
         return None
     n = mat.name.lower()
     color = tuple(mat.diffuse_color[:3])
@@ -286,13 +289,21 @@ def refine(obj, limit=GRID):
     bm.free()
 
 
+def keeps_own_material(obj):
+    return bool(obj.material_slots) and all(slot.material is not None and slot.material.get("own_material") for slot in obj.material_slots)
+
+
 def is_printed(obj):
     return any(slot.material is not None and slot.material.get("printed") for slot in obj.material_slots)
 
 
+def keeps_own_texture(obj):
+    return any(slot.material is not None and slot.material.get("own_texture") for slot in obj.material_slots)
+
+
 def box_uvs(obj, scale=0.5):
     mesh = obj.data
-    if mesh.uv_layers.get("UVMap") and is_printed(obj):
+    if mesh.uv_layers and (is_printed(obj) or keeps_own_material(obj) or keeps_own_texture(obj)):
         return
     uv = mesh.uv_layers.get("UVMap") or mesh.uv_layers.new(name="UVMap")
     world = obj.matrix_world
@@ -399,7 +410,11 @@ def run(config):
     images = {kind: save_texture(kind) for kind in MAKERS}
     objects = [o for name in region.LIT_COLLECTIONS for o in bpy.data.collections[name].all_objects if o.type == "MESH"]
     for obj in objects:
-        if not is_printed(obj) and not obj.name.startswith(region.BACKDROP_CARDS):
+        if keeps_own_material(obj):
+            box_uvs(obj)
+    objects = [o for o in objects if not keeps_own_material(o)]
+    for obj in objects:
+        if not is_printed(obj) and not keeps_own_texture(obj) and not obj.name.startswith(region.BACKDROP_CARDS):
             refine(obj)
         box_uvs(obj)
     bvh = build_bvh([o for o in objects if not o.name.startswith(region.BACKDROP_CARDS)])
@@ -410,7 +425,7 @@ def run(config):
     for obj in objects:
         for slot in obj.material_slots:
             mat = slot.material
-            if mat is None or mat.name in done:
+            if mat is None or mat.name in done or mat.get("own_material"):
                 continue
             done.add(mat.name)
             kind = texture_kind(mat)
